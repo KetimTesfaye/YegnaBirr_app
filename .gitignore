@@ -1,0 +1,7 @@
+build/
+app/build/
+.gradle/
+local.properties
+.idea/
+app/src/main/assets/note.tflite
+*.tflite
