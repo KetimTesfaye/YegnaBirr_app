@@ -1,0 +1,14 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="yb_void">#070D16</color>
+    <color name="yb_navy">#0B192C</color>
+    <color name="yb_panel">#12263F</color>
+    <color name="yb_header_scrim">#B3070D16</color>
+    <color name="yb_gold">#D4AF37</color>
+    <color name="yb_gold_soft">#F3E5AB</color>
+    <color name="yb_badge_bg">#33D4AF37</color>
+    <color name="yb_light_btn">#F8FAFC</color>
+    <color name="yb_ink_dark">#0B192C</color>
+    <color name="yb_ink_light">#FFFFFF</color>
+    <color name="yb_ink_muted">#E2E8F0</color>
+</resources>

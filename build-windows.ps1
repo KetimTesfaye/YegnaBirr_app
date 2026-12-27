@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$Sdk = $env:ANDROID_HOME,
     [string]$BuildTools = "35.0.0",
     [string]$Platform = "android-35"
@@ -40,7 +40,7 @@ $manifest = $manifest.Replace('<manifest xmlns:', '<manifest package="et.yegnabi
 $assets = Join-Path $root "app\src\main\assets"
 $res = Join-Path $root "app\src\main\res"
 Invoke-CheckedTool "$tools\aapt2.exe" @("compile","--dir",$res,"-o","$build\resources.zip")
-Invoke-CheckedTool "$tools\aapt2.exe" @("link","-I",$android,"--manifest","$build\AndroidManifest.xml",
+Invoke-CheckedTool "$tools\aapt2.exe" @("link","--auto-add-overlay","-I",$android,"--manifest","$build\AndroidManifest.xml",
     "--min-sdk-version","26","--target-sdk-version","35","--version-code","1","--version-name","1.0","-A",$assets,"-0","tflite","-o","$build\base.apk","-R","$build\resources.zip")
 $sources = @(Get-ChildItem (Join-Path $root "app\src\main\java") -Recurse -Filter "*.java" | ForEach-Object FullName)
 $cp = "$android;$build\runtime\classes.jar;$build\api\classes.jar"
@@ -67,3 +67,4 @@ Invoke-CheckedTool "$tools\apksigner.bat" @("sign","--ks",$key,"--ks-key-alias",
     "--ks-pass","pass:android","--key-pass","pass:android","--out","$build\YegnaBirr-debug.apk","$build\aligned.apk")
 Invoke-CheckedTool "$tools\apksigner.bat" @("verify","--verbose","$build\YegnaBirr-debug.apk")
 Write-Host "Built $build\YegnaBirr-debug.apk"
+
