@@ -3,16 +3,17 @@ package et.yegnabirr;
 import android.Manifest;
 import android.app.Activity;
 import android.app.LocaleManager;
-import android.content.ActivityNotFoundException;
 import android.content.Context;
-import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.res.AssetFileDescriptor;
 import android.content.res.Configuration;
 import android.graphics.ImageFormat;
 import android.graphics.Insets;
 import android.graphics.Rect;
 import android.hardware.Camera;
+import android.media.AudioAttributes;
+import android.media.MediaPlayer;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.LocaleList;
@@ -61,8 +62,10 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     private ImageView appLogo;
     private TextView title, privacyBadge, value, status, ttsNotice;
     private Button speak, toggle, btnLang;
+    private MediaPlayer player;
+    private boolean isPlayingAudio;
     private TextToSpeech tts;
-    private boolean ttsInitialized, speechReady, speechEnabled = true, missingAmharicVoice;
+    private boolean ttsInitialized, speechReady, speechEnabled = true;
     private String selectedLang = LANG_EN;
     private String ttsLang;
     private Context uiContext;
@@ -91,6 +94,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         setContentView(R.layout.activity_main);
         bindUi();
         applyLocalizedUi();
+        // Keep Android TTS only as a fallback for unexpected custom labels.
         tts = new TextToSpeech(this, this);
         worker.execute(() -> {
             try {
@@ -155,10 +159,10 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         toggle.setOnClickListener(v -> {
             speechEnabled = !speechEnabled;
             updateSpeechButtons();
-            if (!speechEnabled && tts != null) tts.stop();
+            if (!speechEnabled) stopAudio();
             if (speechEnabled && !current.isEmpty()) say(current, false);
         });
-        ttsNotice.setOnClickListener(v -> openTtsInstaller());
+        ttsNotice.setVisibility(View.GONE);
     }
 
     private static String resolveInitialLanguage(Context base) {
@@ -183,7 +187,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
 
     private void toggleLanguage() {
         selectedLang = LANG_AM.equals(selectedLang) ? LANG_EN : LANG_AM;
-        if (tts != null) tts.stop();
+        stopAudio();
         lastGuidance = "";
         lastGuidanceTime = 0;
 
@@ -195,7 +199,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         uiContext = createLocalizedContext(this, selectedLang);
         applyLocalizedUi();
         configureTtsLocale();
-        if (active && !current.isEmpty() && speechReady && speechEnabled) {
+        if (active && !current.isEmpty() && speechEnabled) {
             say(current, false);
             lastGuidanceTime = SystemClock.elapsedRealtime();
         }
@@ -215,7 +219,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
                 : uiContext.getString(R.string.value_format, current));
         renderStatus();
         updateSpeechButtons();
-        updateTtsNotice();
+        ttsNotice.setVisibility(View.GONE);
     }
 
     private void renderStatus() {
@@ -232,45 +236,95 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     }
 
     private void updateSpeechButtons() {
-        if (!ttsInitialized) {
-            toggle.setText(uiContext.getString(speechEnabled ? R.string.btn_sound_on : R.string.btn_sound_off));
-            toggle.setEnabled(true);
-            speak.setEnabled(true);
-        } else if (!speechReady) {
-            toggle.setText(uiContext.getString(R.string.btn_speech_unavailable));
-            toggle.setEnabled(false);
-            speak.setEnabled(false);
-        } else {
-            toggle.setText(uiContext.getString(speechEnabled ? R.string.btn_sound_on : R.string.btn_sound_off));
-            toggle.setEnabled(true);
-            speak.setEnabled(true);
+        // Offline audio clips are bundled for both languages, so sound controls stay enabled.
+        toggle.setText(uiContext.getString(speechEnabled ? R.string.btn_sound_on : R.string.btn_sound_off));
+        toggle.setEnabled(true);
+        speak.setEnabled(true);
+    }
+
+    private void stopAudio() {
+        isPlayingAudio = false;
+        if (player != null) {
+            try {
+                if (player.isPlaying()) player.stop();
+            } catch (IllegalStateException ignored) {}
+            try {
+                player.release();
+            } catch (RuntimeException ignored) {}
+            player = null;
         }
+        if (tts != null) tts.stop();
     }
 
-    private boolean canInstallTtsData() {
-        Intent intent = new Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA);
-        return intent.resolveActivity(getPackageManager()) != null;
-    }
-
-    private void updateTtsNotice() {
-        if (ttsInitialized && missingAmharicVoice && LANG_AM.equals(selectedLang)) {
-            boolean installable = canInstallTtsData();
-            ttsNotice.setText(uiContext.getString(
-                    installable ? R.string.tts_install_hint : R.string.tts_missing_amharic));
-            ttsNotice.setClickable(installable);
-            ttsNotice.setVisibility(View.VISIBLE);
-        } else {
-            ttsNotice.setVisibility(View.GONE);
-        }
-    }
-
-    private void openTtsInstaller() {
-        if (!missingAmharicVoice) return;
+    private boolean playClip(int rawResId) {
+        stopAudio();
+        if (rawResId == 0) return false;
+        MediaPlayer mp = null;
         try {
-            startActivity(new Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA));
-        } catch (ActivityNotFoundException ignored) {
-            ttsNotice.setText(uiContext.getString(R.string.tts_missing_amharic));
-            ttsNotice.setClickable(false);
+            mp = new MediaPlayer();
+            mp.setAudioAttributes(new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build());
+            try (AssetFileDescriptor afd = getResources().openRawResourceFd(rawResId)) {
+                if (afd == null) {
+                    mp.release();
+                    return false;
+                }
+                mp.setDataSource(afd.getFileDescriptor(), afd.getStartOffset(), afd.getLength());
+            }
+            mp.setOnCompletionListener(finished -> {
+                if (player == finished) {
+                    player = null;
+                    isPlayingAudio = false;
+                }
+                finished.release();
+            });
+            mp.setOnErrorListener((failed, what, extra) -> {
+                if (player == failed) {
+                    player = null;
+                    isPlayingAudio = false;
+                }
+                failed.release();
+                return true;
+            });
+            mp.prepare();
+            player = mp;
+            isPlayingAudio = true;
+            mp.start();
+            return true;
+        } catch (Exception e) {
+            if (mp != null) {
+                try { mp.release(); } catch (RuntimeException ignored) {}
+            }
+            player = null;
+            isPlayingAudio = false;
+            return false;
+        }
+    }
+
+    private static int denominationClip(String number, boolean amharic) {
+        switch (number) {
+            case "5": return amharic ? R.raw.am_5 : R.raw.en_5;
+            case "10": return amharic ? R.raw.am_10 : R.raw.en_10;
+            case "50": return amharic ? R.raw.am_50 : R.raw.en_50;
+            case "100": return amharic ? R.raw.am_100 : R.raw.en_100;
+            case "200": return amharic ? R.raw.am_200 : R.raw.en_200;
+            default: return 0;
+        }
+    }
+
+    private static int guideClip(String key, boolean amharic) {
+        switch (key) {
+            case "place": return amharic ? R.raw.am_guide_place : R.raw.en_guide_place;
+            case "right": return amharic ? R.raw.am_guide_right : R.raw.en_guide_right;
+            case "left": return amharic ? R.raw.am_guide_left : R.raw.en_guide_left;
+            case "down": return amharic ? R.raw.am_guide_down : R.raw.en_guide_down;
+            case "up": return amharic ? R.raw.am_guide_up : R.raw.en_guide_up;
+            case "back": return amharic ? R.raw.am_guide_back : R.raw.en_guide_back;
+            case "closer": return amharic ? R.raw.am_guide_closer : R.raw.en_guide_closer;
+            case "hold": return amharic ? R.raw.am_guide_hold : R.raw.en_guide_hold;
+            default: return 0;
         }
     }
 
@@ -281,23 +335,14 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
             if (result != TextToSpeech.SUCCESS) {
                 speechReady = false;
                 ttsLang = null;
-                missingAmharicVoice = LANG_AM.equals(selectedLang);
-                updateSpeechButtons();
-                updateTtsNotice();
                 return;
             }
             configureTtsLocale();
-            if (active && speechReady && !current.isEmpty()) {
-                // A note may already be visible while the speech engine starts.
-                say(current, false);
-                lastGuidanceTime = SystemClock.elapsedRealtime();
-            }
         });
     }
 
     private void configureTtsLocale() {
         if (!ttsInitialized || tts == null) return;
-        missingAmharicVoice = false;
         ttsLang = null;
         speechReady = false;
         int lang;
@@ -308,7 +353,6 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
                 ttsLang = LANG_AM;
                 speechReady = true;
             } else {
-                missingAmharicVoice = true;
                 lang = tts.setLanguage(Locale.US);
                 if (lang >= TextToSpeech.LANG_AVAILABLE) {
                     ttsLang = LANG_EN;
@@ -326,12 +370,13 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
             tts.setSpeechRate(0.9f);
             ttsContext = createLocalizedContext(this, ttsLang);
         }
-        updateSpeechButtons();
-        updateTtsNotice();
     }
 
     private void say(String number, boolean manual) {
-        if ((!speechEnabled && !manual) || !speechReady || tts == null || ttsLang == null) return;
+        if (!speechEnabled && !manual) return;
+        boolean amharic = LANG_AM.equals(selectedLang);
+        if (playClip(denominationClip(number, amharic))) return;
+        if (!speechReady || tts == null || ttsLang == null) return;
         String phrase;
         switch (number) {
             case "5": phrase = ttsContext.getString(R.string.speak_5); break;
@@ -346,12 +391,21 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
 
     private void guide(String key, int resId, long now) {
         setStatus(resId, null);
-        if (!speechEnabled || !speechReady || tts == null || ttsLang == null) return;
+        if (!speechEnabled) return;
         long elapsed = now - lastGuidanceTime;
-        if (elapsed < 4500 || (key.equals(lastGuidance) && elapsed < 12000) || tts.isSpeaking()) return;
-        tts.speak(ttsContext.getString(resId), TextToSpeech.QUEUE_FLUSH, null, "guidance");
-        lastGuidance = key;
-        lastGuidanceTime = now;
+        if (elapsed < 4500 || (key.equals(lastGuidance) && elapsed < 12000)
+                || isPlayingAudio || (tts != null && tts.isSpeaking())) return;
+        boolean amharic = LANG_AM.equals(selectedLang);
+        if (playClip(guideClip(key, amharic))) {
+            lastGuidance = key;
+            lastGuidanceTime = now;
+            return;
+        }
+        if (speechReady && tts != null && ttsLang != null) {
+            tts.speak(ttsContext.getString(resId), TextToSpeech.QUEUE_FLUSH, null, "guidance");
+            lastGuidance = key;
+            lastGuidanceTime = now;
+        }
     }
 
     @Override protected void onResume() {
@@ -572,11 +626,12 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         lastGuidance = ""; lastGuidanceTime = 0; lastSeen = 0;
         overlay.update(null, 0, 0, 0);
         value.setText(uiContext.getString(R.string.value_empty));
-        if (tts != null) tts.stop();
+        stopAudio();
         super.onPause();
     }
 
     @Override protected void onDestroy() {
+        stopAudio();
         if (tts != null) tts.shutdown();
         worker.execute(() -> { if (detector != null) detector.close(); });
         worker.shutdown();

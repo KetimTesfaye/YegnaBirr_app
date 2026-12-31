@@ -25,13 +25,13 @@ An on-device Android banknote reader. It uses the rear camera and a TensorFlow L
 - Tap the **አማ / EN** button in the top-right header bar to switch languages anytime.
   - On **Android 13+ (API 33+)**, the toggle updates the system per-app language via `LocaleManager` and matches `res/xml/locales_config.xml` (also configurable in **Settings → Apps → YegnaBirr → Language**).
   - On **Android 8–12 (API 26–32)**, the preference is persisted in `SharedPreferences` and applied immediately without restarting the camera.
-- Display language is decoupled from voice availability: when Amharic is selected, all on-screen text renders in Amharic even if the device lacks an `am-ET` TTS voice pack. If the Amharic voice is missing, speech falls back to US English and a tappable notice opens Android's TTS data installer when supported.
+- Offline voice audio is bundled in `app/src/main/res/raw/` (13 Amharic clips with `am-ET-MekdesNeural` and 13 English clips with `en-US-JennyNeural`, ~404 KB total). Switching between **አማ** and **EN** immediately switches both on-screen text and spoken audio with zero dependence on device TTS voice packs. Android `TextToSpeech` is retained only as a fallback for any unexpected label outside `5, 10, 50, 100, 200`.
 
 ## Required model
 
 The model is excluded by `.gitignore`. If it is missing from your local checkout, copy the original to `app/src/main/assets/note.tflite` before building. The model must accept float32 RGB input shaped `[1, 512, 512, 3]` and produce float32 output shaped `[1, 9, 5376]` with center-x, center-y, width, height and five class scores. Box decoding assumes YOLO center-based coordinates.
 
-The current inferred class order is 10, 100, 200, 5, 50. The 100-birr index was inferred by elimination. Confirm the order against the original training `data.yaml` and edit `labels.txt` if needed.
+The class order `10, 100, 200, 5, 50` was verified directly against `note.tflite`'s embedded `metadata.json` (`Ethiopian-Birr-Detection-1/data.yaml`).
 
 ## Build and use
 

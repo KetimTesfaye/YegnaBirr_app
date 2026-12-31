@@ -49,7 +49,7 @@ $res = Join-Path $root "app\src\main\res"
 Invoke-CheckedTool "$tools\aapt2.exe" @("compile","--dir",$res,"-o","$build\resources.zip")
 Invoke-CheckedTool "$tools\aapt2.exe" @("link","--auto-add-overlay","-I",$android,"--manifest","$build\AndroidManifest.xml",
     "--min-sdk-version","26","--target-sdk-version","35","--version-code","1","--version-name","1.0",
-    "--java","$build\gen","-A",$assets,"-0","tflite","-o","$build\base.apk","-R","$build\resources.zip")
+    "--java","$build\gen","-A",$assets,"-0","tflite","-0","mp3","-o","$build\base.apk","-R","$build\resources.zip")
 $sources = @(
     Get-ChildItem (Join-Path $root "app\src\main\java") -Recurse -Filter "*.java" | ForEach-Object FullName
     Get-ChildItem "$build\gen" -Recurse -Filter "*.java" | ForEach-Object FullName
