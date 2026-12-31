@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Alpha-only monochrome banknote frame (evenOdd cutout) -->
+    <path
+        android:fillColor="#000000"
+        android:fillType="evenOdd"
+        android:pathData="M30,39 L64,39 A4,4 0 0,1 68,43 L68,65 A4,4 0 0,1 64,69 L30,69 A4,4 0 0,1 26,65 L26,43 A4,4 0 0,1 30,39 Z M32,43 L62,43 A2,2 0 0,1 64,45 L64,63 A2,2 0 0,1 62,65 L32,65 A2,2 0 0,1 30,63 L30,45 A2,2 0 0,1 32,43 Z" />
+
+    <!-- Hollow center medallion (evenOdd cutout) -->
+    <path
+        android:fillColor="#000000"
+        android:fillType="evenOdd"
+        android:pathData="M47,47.5 A6.5,6.5 0 1,1 46.999,47.5 Z M47,51.2 A2.8,2.8 0 1,1 46.999,51.2 Z" />
+
+    <!-- Flanking dashes -->
+    <path
+        android:fillColor="#000000"
+        android:pathData="M33.5,52.8 L37.5,52.8 A1.2,1.2 0 0,1 37.5,55.2 L33.5,55.2 A1.2,1.2 0 0,1 33.5,52.8 Z" />
+    <path
+        android:fillColor="#000000"
+        android:pathData="M56.5,52.8 L60.5,52.8 A1.2,1.2 0 0,1 60.5,55.2 L56.5,55.2 A1.2,1.2 0 0,1 56.5,52.8 Z" />
+
+    <!-- Voice wave arcs -->
+    <path
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="#000000"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round"
+        android:pathData="M72.5,47.5 Q78.5,54 72.5,60.5" />
+    <path
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="#000000"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round"
+        android:pathData="M77.5,42.5 Q86.8,54 77.5,65.5" />
+</vector>

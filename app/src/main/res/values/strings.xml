@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">YegnaBirr</string>
+    <string name="privacy_badge">Offline · No Save</string>
+
+    <string name="value_empty">— birr</string>
+    <string name="value_format">%1$s birr</string>
+
+    <string name="status_loading_model">Loading model…</string>
+    <string name="status_ready">Point the camera at a banknote</string>
+    <string name="status_detected">Banknote detected</string>
+    <string name="status_model_error">Model could not be loaded: %1$s</string>
+    <string name="status_camera_permission">Camera permission is required. Enable it in Settings.</string>
+    <string name="status_no_rear_camera">No rear camera</string>
+    <string name="status_camera_unavailable">Camera unavailable: %1$s</string>
+    <string name="status_detection_error">Detection error: %1$s</string>
+
+    <string name="btn_repeat">Repeat value</string>
+    <string name="btn_sound_on">Sound on</string>
+    <string name="btn_sound_off">Sound off</string>
+    <string name="btn_speech_unavailable">Speech unavailable</string>
+    <string name="btn_lang_switch">አማ</string>
+
+    <string name="cd_lang_switch">Switch language to Amharic</string>
+    <string name="cd_app_logo">YegnaBirr logo</string>
+    <string name="cd_camera_preview">Camera preview. Tap to focus.</string>
+
+    <string name="tts_missing_amharic">Amharic voice is not installed. Speaking in English.</string>
+    <string name="tts_install_hint">Amharic voice not installed. Tap to install.</string>
+
+    <string name="guide_place">Put your note under the camera.</string>
+    <string name="guide_right">Put your note under the camera, a little to the right.</string>
+    <string name="guide_left">Move your note a little to the left.</string>
+    <string name="guide_down">Move your note a little down.</string>
+    <string name="guide_up">Move your note a little up.</string>
+    <string name="guide_back">Move the note a little farther from the camera.</string>
+    <string name="guide_closer">Move the note a little closer to the camera.</string>
+    <string name="guide_hold">Hold the note steady.</string>
+
+    <string name="speak_5">5 birr</string>
+    <string name="speak_10">10 birr</string>
+    <string name="speak_50">50 birr</string>
+    <string name="speak_100">100 birr</string>
+    <string name="speak_200">200 birr</string>
+    <string name="speak_default">%1$s birr</string>
+</resources>

@@ -2,15 +2,24 @@ package et.yegnabirr;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.LocaleManager;
+import android.content.ActivityNotFoundException;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
-import android.graphics.Color;
+import android.content.res.Configuration;
 import android.graphics.ImageFormat;
-import android.os.Build;
+import android.graphics.Insets;
+import android.graphics.Rect;
 import android.hardware.Camera;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.LocaleList;
 import android.os.SystemClock;
 import android.speech.tts.TextToSpeech;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
@@ -19,8 +28,11 @@ import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import java.util.Collections;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -30,6 +42,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class MainActivity extends Activity implements SurfaceHolder.Callback,
         Camera.PreviewCallback, TextToSpeech.OnInitListener {
     private static final int CAMERA_REQUEST = 10;
+    private static final String PREFS_NAME = "yegnabirr_prefs";
+    private static final String KEY_LANG = "app_lang";
+    private static final String LANG_EN = "en";
+    private static final String LANG_AM = "am";
+
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final AtomicBoolean busy = new AtomicBoolean(false);
     private volatile boolean active;
@@ -38,124 +55,303 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     private Detector detector;
     private Camera camera;
     private SurfaceView preview;
+    private FocusOverlay overlay;
     private FrameLayout cameraFrame;
-    private TextView value, status;
-    private Button speak, toggle;
+    private LinearLayout headerBar, bottomPanel;
+    private ImageView appLogo;
+    private TextView title, privacyBadge, value, status, ttsNotice;
+    private Button speak, toggle, btnLang;
     private TextToSpeech tts;
-    private boolean speechReady, speechEnabled = true, amharic;
+    private boolean ttsInitialized, speechReady, speechEnabled = true, missingAmharicVoice;
+    private String selectedLang = LANG_EN;
+    private String ttsLang;
+    private Context uiContext;
+    private Context ttsContext;
+    private int statusResId = R.string.status_loading_model;
+    private String statusArg;
+    private byte[] frameCopy;
+    private String continuousFocus;
+    private String lastGuidance = "";
+    private long lastGuidanceTime;
     private String current = "";
-    private String candidate = "";
-    private int consecutive, previewWidth, previewHeight, rotation;
+    private int previewWidth, previewHeight, rotation;
     private long lastFrame, lastSeen;
+
+    @Override protected void attachBaseContext(Context newBase) {
+        String lang = resolveInitialLanguage(newBase);
+        super.attachBaseContext(createLocalizedContext(newBase, lang));
+    }
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        selectedLang = resolveInitialLanguage(this);
+        uiContext = createLocalizedContext(this, selectedLang);
+        ttsContext = createLocalizedContext(this, LANG_EN);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        buildUi();
+        setContentView(R.layout.activity_main);
+        bindUi();
+        applyLocalizedUi();
         tts = new TextToSpeech(this, this);
         worker.execute(() -> {
             try {
                 detector = new Detector(getAssets());
                 ready = true;
-                runOnUiThread(() -> { if (active) status.setText("Point the camera at a banknote"); });
+                runOnUiThread(() -> { if (active) setStatus(R.string.status_ready, null); });
             } catch (Exception | LinkageError e) {
-                runOnUiThread(() -> status.setText("Model could not be loaded: " + e.getMessage()));
+                runOnUiThread(() -> setStatus(R.string.status_model_error, e.getMessage()));
             }
         });
     }
 
-    private int dp(int n) { return Math.round(n * getResources().getDisplayMetrics().density); }
-    private TextView text(String s, int size, int color) {
-        TextView v = new TextView(this);
-        v.setText(s); v.setTextSize(size); v.setTextColor(color);
-        return v;
-    }
-    private void buildUi() {
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(0xff102c29);
-        getWindow().setStatusBarColor(0xff102c29);
-        getWindow().setNavigationBarColor(0xff102c29);
+    private void bindUi() {
+        View root = findViewById(R.id.root);
+        cameraFrame = findViewById(R.id.cameraFrame);
+        headerBar = findViewById(R.id.headerBar);
+        bottomPanel = findViewById(R.id.bottomPanel);
+        preview = findViewById(R.id.preview);
+        overlay = findViewById(R.id.overlay);
+        appLogo = findViewById(R.id.appLogo);
+        title = findViewById(R.id.title);
+        privacyBadge = findViewById(R.id.privacyBadge);
+        value = findViewById(R.id.value);
+        status = findViewById(R.id.status);
+        ttsNotice = findViewById(R.id.ttsNotice);
+        speak = findViewById(R.id.btnRepeat);
+        toggle = findViewById(R.id.btnSound);
+        btnLang = findViewById(R.id.btnLang);
+
+        final int headerPadL = headerBar.getPaddingLeft();
+        final int headerPadT = headerBar.getPaddingTop();
+        final int headerPadR = headerBar.getPaddingRight();
+        final int headerPadB = headerBar.getPaddingBottom();
+        final int panelPadL = bottomPanel.getPaddingLeft();
+        final int panelPadT = bottomPanel.getPaddingTop();
+        final int panelPadR = bottomPanel.getPaddingRight();
+        final int panelPadB = bottomPanel.getPaddingBottom();
+
         if (Build.VERSION.SDK_INT >= 30) {
             root.setOnApplyWindowInsetsListener((v, insets) -> {
-                android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-                v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+                Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                headerBar.setPadding(headerPadL + bars.left, headerPadT + bars.top, headerPadR + bars.right, headerPadB);
+                bottomPanel.setPadding(panelPadL + bars.left, panelPadT, panelPadR + bars.right, panelPadB + bars.bottom);
                 return insets;
             });
         }
-        TextView title = text("YegnaBirr", 24, Color.WHITE);
-        title.setGravity(Gravity.CENTER_VERTICAL);
-        title.setPadding(dp(20), dp(10), dp(20), dp(10));
-        root.addView(title, -1, -2);
-        cameraFrame = new FrameLayout(this) {
-            @Override protected void onSizeChanged(int w, int h, int oldw, int oldh) {
-                super.onSizeChanged(w, h, oldw, oldh);
-                post(() -> fitPreview());
-            }
-        };
-        cameraFrame.setBackgroundColor(Color.BLACK);
-        cameraFrame.setClipChildren(true);
-        preview = new SurfaceView(this);
-        cameraFrame.addView(preview, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
+
+        cameraFrame.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            if (r - l != or - ol || b - t != ob - ot) cameraFrame.post(this::fitPreview);
+        });
         preview.getHolder().addCallback(this);
-        root.addView(cameraFrame, new LinearLayout.LayoutParams(-1, 0, 1));
-        LinearLayout panel = new LinearLayout(this);
-        panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setPadding(dp(20), dp(12), dp(20), dp(16));
-        value = text("— birr", 36, Color.WHITE);
-        value.setGravity(Gravity.CENTER);
-        value.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        panel.addView(value, -1, -2);
-        status = text("Loading model…", 16, 0xffc8e7dd);
-        status.setGravity(Gravity.CENTER);
-        panel.addView(status, -1, -2);
-        LinearLayout controls = new LinearLayout(this);
-        speak = new Button(this);
-        speak.setText("Repeat value");
-        speak.setOnClickListener(v -> { if (!current.isEmpty()) say(current); });
-        toggle = new Button(this);
-        toggle.setText("Sound on");
+        overlay.setOnTouchListener((v, event) -> {
+            if (event.getActionMasked() == MotionEvent.ACTION_UP) {
+                focusAt(event.getX(), event.getY());
+                v.performClick();
+            }
+            return true;
+        });
+
+        btnLang.setOnClickListener(v -> toggleLanguage());
+        speak.setOnClickListener(v -> { if (!current.isEmpty()) say(current, true); });
         toggle.setOnClickListener(v -> {
             speechEnabled = !speechEnabled;
-            toggle.setText(speechEnabled ? "Sound on" : "Sound off");
+            updateSpeechButtons();
             if (!speechEnabled && tts != null) tts.stop();
+            if (speechEnabled && !current.isEmpty()) say(current, false);
         });
-        controls.addView(speak, new LinearLayout.LayoutParams(0, -2, 1));
-        controls.addView(toggle, new LinearLayout.LayoutParams(0, -2, 1));
-        panel.addView(controls, -1, -2);
-        root.addView(panel, -2, -2);
-        setContentView(root);
+        ttsNotice.setOnClickListener(v -> openTtsInstaller());
+    }
+
+    private static String resolveInitialLanguage(Context base) {
+        if (Build.VERSION.SDK_INT >= 33) {
+            String appTag = Api33Locale.getAppLocale(base);
+            if (LANG_AM.equals(appTag) || LANG_EN.equals(appTag)) return appTag;
+            Locale sys = base.getResources().getConfiguration().getLocales().get(0);
+            return LANG_AM.equals(sys.getLanguage()) ? LANG_AM : LANG_EN;
+        }
+        SharedPreferences prefs = base.getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        String saved = prefs.getString(KEY_LANG, null);
+        if (LANG_AM.equals(saved) || LANG_EN.equals(saved)) return saved;
+        Locale sys = base.getResources().getConfiguration().getLocales().get(0);
+        return LANG_AM.equals(sys.getLanguage()) ? LANG_AM : LANG_EN;
+    }
+
+    private static Context createLocalizedContext(Context base, String langTag) {
+        Configuration config = new Configuration(base.getResources().getConfiguration());
+        config.setLocale(new Locale(langTag));
+        return base.createConfigurationContext(config);
+    }
+
+    private void toggleLanguage() {
+        selectedLang = LANG_AM.equals(selectedLang) ? LANG_EN : LANG_AM;
+        if (tts != null) tts.stop();
+        lastGuidance = "";
+        lastGuidanceTime = 0;
+
+        if (Build.VERSION.SDK_INT >= 33) {
+            Api33Locale.setAppLocale(this, selectedLang);
+            return;
+        }
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().putString(KEY_LANG, selectedLang).apply();
+        uiContext = createLocalizedContext(this, selectedLang);
+        applyLocalizedUi();
+        configureTtsLocale();
+        if (active && !current.isEmpty() && speechReady && speechEnabled) {
+            say(current, false);
+            lastGuidanceTime = SystemClock.elapsedRealtime();
+        }
+    }
+
+    private void applyLocalizedUi() {
+        title.setText(uiContext.getString(R.string.app_name));
+        privacyBadge.setText(uiContext.getString(R.string.privacy_badge));
+        btnLang.setText(uiContext.getString(R.string.btn_lang_switch));
+        btnLang.setContentDescription(uiContext.getString(R.string.cd_lang_switch));
+        appLogo.setContentDescription(uiContext.getString(R.string.cd_app_logo));
+        overlay.setContentDescription(uiContext.getString(R.string.cd_camera_preview));
+        overlay.setValueFormat(uiContext.getString(R.string.value_format));
+        speak.setText(uiContext.getString(R.string.btn_repeat));
+        value.setText(current.isEmpty()
+                ? uiContext.getString(R.string.value_empty)
+                : uiContext.getString(R.string.value_format, current));
+        renderStatus();
+        updateSpeechButtons();
+        updateTtsNotice();
+    }
+
+    private void renderStatus() {
+        String text = statusArg == null
+                ? uiContext.getString(statusResId)
+                : uiContext.getString(statusResId, statusArg);
+        if (!text.contentEquals(status.getText())) status.setText(text);
+    }
+
+    private void setStatus(int resId, String arg) {
+        statusResId = resId;
+        statusArg = arg;
+        renderStatus();
+    }
+
+    private void updateSpeechButtons() {
+        if (!ttsInitialized) {
+            toggle.setText(uiContext.getString(speechEnabled ? R.string.btn_sound_on : R.string.btn_sound_off));
+            toggle.setEnabled(true);
+            speak.setEnabled(true);
+        } else if (!speechReady) {
+            toggle.setText(uiContext.getString(R.string.btn_speech_unavailable));
+            toggle.setEnabled(false);
+            speak.setEnabled(false);
+        } else {
+            toggle.setText(uiContext.getString(speechEnabled ? R.string.btn_sound_on : R.string.btn_sound_off));
+            toggle.setEnabled(true);
+            speak.setEnabled(true);
+        }
+    }
+
+    private boolean canInstallTtsData() {
+        Intent intent = new Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA);
+        return intent.resolveActivity(getPackageManager()) != null;
+    }
+
+    private void updateTtsNotice() {
+        if (ttsInitialized && missingAmharicVoice && LANG_AM.equals(selectedLang)) {
+            boolean installable = canInstallTtsData();
+            ttsNotice.setText(uiContext.getString(
+                    installable ? R.string.tts_install_hint : R.string.tts_missing_amharic));
+            ttsNotice.setClickable(installable);
+            ttsNotice.setVisibility(View.VISIBLE);
+        } else {
+            ttsNotice.setVisibility(View.GONE);
+        }
+    }
+
+    private void openTtsInstaller() {
+        if (!missingAmharicVoice) return;
+        try {
+            startActivity(new Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA));
+        } catch (ActivityNotFoundException ignored) {
+            ttsNotice.setText(uiContext.getString(R.string.tts_missing_amharic));
+            ttsNotice.setClickable(false);
+        }
     }
 
     @Override public void onInit(int result) {
-        if (result != TextToSpeech.SUCCESS || tts == null) return;
-        int lang = tts.setLanguage(new Locale("am", "ET"));
-        amharic = lang >= TextToSpeech.LANG_AVAILABLE;
-        if (!amharic) lang = tts.setLanguage(Locale.US);
-        speechReady = lang >= TextToSpeech.LANG_AVAILABLE;
-        if (speechReady) tts.setSpeechRate(0.9f);
         runOnUiThread(() -> {
-            if (!speechReady) {
-                toggle.setText("Speech unavailable");
-                toggle.setEnabled(false);
-                speak.setEnabled(false);
+            if (tts == null || isFinishing() || isDestroyed()) return;
+            ttsInitialized = true;
+            if (result != TextToSpeech.SUCCESS) {
+                speechReady = false;
+                ttsLang = null;
+                missingAmharicVoice = LANG_AM.equals(selectedLang);
+                updateSpeechButtons();
+                updateTtsNotice();
+                return;
+            }
+            configureTtsLocale();
+            if (active && speechReady && !current.isEmpty()) {
+                // A note may already be visible while the speech engine starts.
+                say(current, false);
+                lastGuidanceTime = SystemClock.elapsedRealtime();
             }
         });
     }
-    private void say(String number) {
-        if (!speechEnabled || !speechReady || tts == null) return;
-        String phrase = number + " birr";
-        if (amharic) {
-            switch (number) {
-                case "5": phrase = "አምስት ብር"; break;
-                case "10": phrase = "አስር ብር"; break;
-                case "50": phrase = "ሃምሳ ብር"; break;
-                case "100": phrase = "አንድ መቶ ብር"; break;
-                case "200": phrase = "ሁለት መቶ ብር"; break;
-                default: phrase = number + " ብር";
+
+    private void configureTtsLocale() {
+        if (!ttsInitialized || tts == null) return;
+        missingAmharicVoice = false;
+        ttsLang = null;
+        speechReady = false;
+        int lang;
+        if (LANG_AM.equals(selectedLang)) {
+            lang = tts.setLanguage(new Locale("am", "ET"));
+            if (lang < TextToSpeech.LANG_AVAILABLE) lang = tts.setLanguage(new Locale("am"));
+            if (lang >= TextToSpeech.LANG_AVAILABLE) {
+                ttsLang = LANG_AM;
+                speechReady = true;
+            } else {
+                missingAmharicVoice = true;
+                lang = tts.setLanguage(Locale.US);
+                if (lang >= TextToSpeech.LANG_AVAILABLE) {
+                    ttsLang = LANG_EN;
+                    speechReady = true;
+                }
+            }
+        } else {
+            lang = tts.setLanguage(Locale.US);
+            if (lang >= TextToSpeech.LANG_AVAILABLE) {
+                ttsLang = LANG_EN;
+                speechReady = true;
             }
         }
+        if (speechReady) {
+            tts.setSpeechRate(0.9f);
+            ttsContext = createLocalizedContext(this, ttsLang);
+        }
+        updateSpeechButtons();
+        updateTtsNotice();
+    }
+
+    private void say(String number, boolean manual) {
+        if ((!speechEnabled && !manual) || !speechReady || tts == null || ttsLang == null) return;
+        String phrase;
+        switch (number) {
+            case "5": phrase = ttsContext.getString(R.string.speak_5); break;
+            case "10": phrase = ttsContext.getString(R.string.speak_10); break;
+            case "50": phrase = ttsContext.getString(R.string.speak_50); break;
+            case "100": phrase = ttsContext.getString(R.string.speak_100); break;
+            case "200": phrase = ttsContext.getString(R.string.speak_200); break;
+            default: phrase = ttsContext.getString(R.string.speak_default, number);
+        }
         tts.speak(phrase, TextToSpeech.QUEUE_FLUSH, null, "value");
+    }
+
+    private void guide(String key, int resId, long now) {
+        setStatus(resId, null);
+        if (!speechEnabled || !speechReady || tts == null || ttsLang == null) return;
+        long elapsed = now - lastGuidanceTime;
+        if (elapsed < 4500 || (key.equals(lastGuidance) && elapsed < 12000) || tts.isSpeaking()) return;
+        tts.speak(ttsContext.getString(resId), TextToSpeech.QUEUE_FLUSH, null, "guidance");
+        lastGuidance = key;
+        lastGuidanceTime = now;
     }
 
     @Override protected void onResume() {
@@ -165,16 +361,19 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
             requestPermissions(new String[]{Manifest.permission.CAMERA}, CAMERA_REQUEST);
         } else openCamera();
     }
+
     @Override public void onRequestPermissionsResult(int code, String[] names, int[] grants) {
         super.onRequestPermissionsResult(code, names, grants);
         if (code == CAMERA_REQUEST) {
             if (grants.length > 0 && grants[0] == PackageManager.PERMISSION_GRANTED) openCamera();
-            else status.setText("Camera permission is required. Enable it in Settings.");
+            else setStatus(R.string.status_camera_permission, null);
         }
     }
+
     @Override public void surfaceCreated(SurfaceHolder holder) { openCamera(); }
     @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {}
     @Override public void surfaceDestroyed(SurfaceHolder holder) { closeCamera(); }
+
     private void openCamera() {
         if (!active || camera != null || preview == null || !preview.getHolder().getSurface().isValid()
                 || checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) return;
@@ -185,7 +384,10 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
                 Camera.getCameraInfo(i, info);
                 if (info.facing == Camera.CameraInfo.CAMERA_FACING_BACK) { id = i; break; }
             }
-            if (id < 0) throw new IllegalStateException("No rear camera");
+            if (id < 0) {
+                setStatus(R.string.status_no_rear_camera, null);
+                return;
+            }
             Camera.getCameraInfo(id, info);
             int display = getWindowManager().getDefaultDisplay().getRotation();
             int degrees = display == Surface.ROTATION_90 ? 90 : display == Surface.ROTATION_180 ? 180
@@ -200,20 +402,75 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
             }
             if (best != null) p.setPreviewSize(best.width, best.height);
             p.setPreviewFormat(ImageFormat.NV21);
+            List<String> modes = p.getSupportedFocusModes();
+            continuousFocus = null;
+            if (modes != null) {
+                if (modes.contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE))
+                    continuousFocus = Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE;
+                else if (modes.contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO))
+                    continuousFocus = Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO;
+                if (continuousFocus != null) p.setFocusMode(continuousFocus);
+            }
             camera.setParameters(p);
             Camera.Size size = camera.getParameters().getPreviewSize();
             previewWidth = size.width; previewHeight = size.height;
             camera.setDisplayOrientation(rotation);
             camera.setPreviewDisplay(preview.getHolder());
-            camera.addCallbackBuffer(new byte[previewWidth * previewHeight * 3 / 2]);
+            int bufferSize = previewWidth * previewHeight * 3 / 2;
+            camera.addCallbackBuffer(new byte[bufferSize]);
             camera.setPreviewCallbackWithBuffer(this);
             camera.startPreview();
+            if (continuousFocus == null && modes != null && modes.contains(Camera.Parameters.FOCUS_MODE_AUTO)) {
+                try { camera.autoFocus((success, c) -> {}); } catch (RuntimeException ignored) {}
+            }
             fitPreview();
         } catch (Exception e) {
             closeCamera();
-            status.setText("Camera unavailable: " + e.getMessage());
+            setStatus(R.string.status_camera_unavailable, e.getMessage());
         }
     }
+
+    // Convert a tap in the cropped, rotated preview to the camera's focus coordinates.
+    private void focusAt(float x, float y) {
+        if (camera == null || previewWidth <= 0 || cameraFrame.getWidth() == 0 || cameraFrame.getHeight() == 0) return;
+        Camera target = camera;
+        try {
+            Camera.Parameters p = target.getParameters();
+            List<String> modes = p.getSupportedFocusModes();
+            if (modes == null || !modes.contains(Camera.Parameters.FOCUS_MODE_AUTO)) return;
+            int uw = rotation % 180 == 0 ? previewWidth : previewHeight;
+            int uh = rotation % 180 == 0 ? previewHeight : previewWidth;
+            float scale = Math.max((float) cameraFrame.getWidth() / uw, (float) cameraFrame.getHeight() / uh);
+            float ux = (x - (cameraFrame.getWidth() - uw * scale) / 2f) / (uw * scale);
+            float uy = (y - (cameraFrame.getHeight() - uh * scale) / 2f) / (uh * scale);
+            float sx, sy;
+            switch (rotation) {
+                case 90: sx = uy; sy = 1 - ux; break;
+                case 180: sx = 1 - ux; sy = 1 - uy; break;
+                case 270: sx = 1 - uy; sy = ux; break;
+                default: sx = ux; sy = uy;
+            }
+            int cx = Math.max(-850, Math.min(850, Math.round(sx * 2000 - 1000)));
+            int cy = Math.max(-850, Math.min(850, Math.round(sy * 2000 - 1000)));
+            target.cancelAutoFocus();
+            p.setFocusMode(Camera.Parameters.FOCUS_MODE_AUTO);
+            if (p.getMaxNumFocusAreas() > 0) p.setFocusAreas(Collections.singletonList(
+                    new Camera.Area(new Rect(cx - 150, cy - 150, cx + 150, cy + 150), 1000)));
+            target.setParameters(p);
+            target.autoFocus((success, c) -> {});
+            if (continuousFocus != null) overlay.postDelayed(() -> {
+                if (camera != target || continuousFocus == null) return;
+                try {
+                    target.cancelAutoFocus();
+                    Camera.Parameters restore = target.getParameters();
+                    if (restore.getMaxNumFocusAreas() > 0) restore.setFocusAreas(null);
+                    restore.setFocusMode(continuousFocus);
+                    target.setParameters(restore);
+                } catch (RuntimeException ignored) {}
+            }, 1800);
+        } catch (RuntimeException ignored) {}
+    }
+
     private void fitPreview() {
         if (cameraFrame == null || previewWidth == 0 || cameraFrame.getWidth() == 0) return;
         int w = rotation % 180 == 0 ? previewWidth : previewHeight;
@@ -223,19 +480,24 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         if (preview.getLayoutParams().width != lp.width || preview.getLayoutParams().height != lp.height)
             preview.setLayoutParams(lp);
     }
+
     @Override public void onPreviewFrame(byte[] data, Camera source) {
         if (data == null) return;
         long now = SystemClock.elapsedRealtime();
-        if (active && ready && now - lastFrame >= 300 && busy.compareAndSet(false, true)) {
+        if (active && ready && now - lastFrame >= 100 && busy.compareAndSet(false, true)) {
             lastFrame = now;
-            byte[] copy = data.clone();
+            if (frameCopy == null || frameCopy.length != data.length) frameCopy = new byte[data.length];
+            System.arraycopy(data, 0, frameCopy, 0, data.length);
+            byte[] copy = frameCopy;
             int w = previewWidth, h = previewHeight, r = rotation, g = generation;
             worker.execute(() -> {
                 try {
-                    String result = detector.detect(copy, w, h, r);
-                    runOnUiThread(() -> { if (active && g == generation) updateResult(result); });
+                    Detector.Detection result = detector.detect(copy, w, h, r);
+                    runOnUiThread(() -> { if (active && g == generation) updateResult(result, w, h, r); });
                 } catch (Exception e) {
-                    runOnUiThread(() -> { if (active && g == generation) status.setText("Detection error: " + e.getMessage()); });
+                    runOnUiThread(() -> {
+                        if (active && g == generation) setStatus(R.string.status_detection_error, e.getMessage());
+                    });
                 } finally { busy.set(false); }
             });
         }
@@ -243,39 +505,96 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
             try { source.addCallbackBuffer(data); } catch (RuntimeException ignored) {}
         }
     }
-    private void updateResult(String result) {
+
+    private void updateResult(Detector.Detection result, int width, int height, int rotation) {
         long now = SystemClock.elapsedRealtime();
-        if (result.isEmpty()) {
-            candidate = ""; consecutive = 0;
+        overlay.update(result, width, height, rotation);
+        if (result == null || !result.confirmed()) {
             if (now - lastSeen > 1800) {
-                current = ""; value.setText("— birr"); status.setText("Point the camera at a banknote");
+                if (!current.isEmpty()) {
+                    current = "";
+                    value.setText(uiContext.getString(R.string.value_empty));
+                }
             }
+            if (result == null) {
+                guide("place", R.string.guide_place, now);
+            } else guidePosition(result, width, height, rotation, now);
             return;
         }
         lastSeen = now;
-        if (candidate.equals(result)) consecutive++; else { candidate = result; consecutive = 1; }
-        if (consecutive >= 3 && !current.equals(result)) {
-            current = result; value.setText(result + " birr"); status.setText("Banknote detected");
-            say(result);
+        // Publish the value and speech on the same UI update as the green box.
+        setStatus(R.string.status_detected, null);
+        if (!current.equals(result.label)) {
+            current = result.label;
+            value.setText(uiContext.getString(R.string.value_format, current));
+            say(current, false);
+            lastGuidanceTime = now;
         }
     }
+
+    private void guidePosition(Detector.Detection d, int width, int height, int rotation, long now) {
+        int uw = rotation % 180 == 0 ? width : height;
+        int uh = rotation % 180 == 0 ? height : width;
+        float fw = cameraFrame.getWidth(), fh = cameraFrame.getHeight();
+        if (uw <= 0 || uh <= 0 || fw <= 0 || fh <= 0) return;
+        float scale = Math.max(fw / uw, fh / uh);
+        float cx = ((d.left + d.right) / 2 * uw * scale + (fw - uw * scale) / 2) / fw;
+        float cy = ((d.top + d.bottom) / 2 * uh * scale + (fh - uh * scale) / 2) / fh;
+        float boxW = (d.right - d.left) * uw * scale / fw;
+        float boxH = (d.bottom - d.top) * uh * scale / fh;
+        if (cx < 0.40f) {
+            guide("right", R.string.guide_right, now);
+        } else if (cx > 0.60f) {
+            guide("left", R.string.guide_left, now);
+        } else if (cy < 0.40f) {
+            guide("down", R.string.guide_down, now);
+        } else if (cy > 0.60f) {
+            guide("up", R.string.guide_up, now);
+        } else if (boxW > 0.95f || boxH > 0.95f) {
+            guide("back", R.string.guide_back, now);
+        } else if (Math.max(boxW, boxH) < 0.40f) {
+            guide("closer", R.string.guide_closer, now);
+        } else {
+            guide("hold", R.string.guide_hold, now);
+        }
+    }
+
     private void closeCamera() {
         if (camera != null) {
             try { camera.setPreviewCallbackWithBuffer(null); camera.stopPreview(); } catch (RuntimeException ignored) {}
             camera.release(); camera = null;
         }
     }
+
     @Override protected void onPause() {
         active = false; generation++; closeCamera();
-        current = ""; candidate = ""; consecutive = 0;
-        value.setText("— birr");
+        current = "";
+        lastGuidance = ""; lastGuidanceTime = 0; lastSeen = 0;
+        overlay.update(null, 0, 0, 0);
+        value.setText(uiContext.getString(R.string.value_empty));
         if (tts != null) tts.stop();
         super.onPause();
     }
+
     @Override protected void onDestroy() {
         if (tts != null) tts.shutdown();
         worker.execute(() -> { if (detector != null) detector.close(); });
         worker.shutdown();
         super.onDestroy();
+    }
+
+    /** Isolated API 33+ helper so older runtimes never resolve LocaleManager. */
+    private static final class Api33Locale {
+        static String getAppLocale(Context context) {
+            LocaleManager lm = context.getSystemService(LocaleManager.class);
+            if (lm == null) return null;
+            LocaleList list = lm.getApplicationLocales();
+            return list.isEmpty() ? null : list.get(0).getLanguage();
+        }
+
+        static void setAppLocale(Context context, String langTag) {
+            LocaleManager lm = context.getSystemService(LocaleManager.class);
+            if (lm != null) lm.setApplicationLocales(LocaleList.forLanguageTags(langTag));
+        }
     }
 }

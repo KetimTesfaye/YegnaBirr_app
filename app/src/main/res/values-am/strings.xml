@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">የኛብር</string>
+    <string name="privacy_badge">ያለ ኢንተርኔት · አይቀመጥም</string>
+
+    <string name="value_empty">— ብር</string>
+    <string name="value_format">%1$s ብር</string>
+
+    <string name="status_loading_model">ሞዴሉ እየተጫነ ነው…</string>
+    <string name="status_ready">ካሜራውን ወደ ገንዘቡ ያመልክቱ</string>
+    <string name="status_detected">ገንዘቡ ተለይቷል</string>
+    <string name="status_model_error">ሞዴሉን መጫን አልተቻለም፦ %1$s</string>
+    <string name="status_camera_permission">የካሜራ ፈቃድ ያስፈልጋል። በቅንብሮች ውስጥ ያብሩት።</string>
+    <string name="status_no_rear_camera">የኋላ ካሜራ የለም</string>
+    <string name="status_camera_unavailable">ካሜራው አይገኝም፦ %1$s</string>
+    <string name="status_detection_error">የመለየት ስህተት፦ %1$s</string>
+
+    <string name="btn_repeat">እንደገና አንብብ</string>
+    <string name="btn_sound_on">ድምፅ በርቷል</string>
+    <string name="btn_sound_off">ድምፅ ጠፍቷል</string>
+    <string name="btn_speech_unavailable">ድምፅ አይገኝም</string>
+    <string name="btn_lang_switch">EN</string>
+
+    <string name="cd_lang_switch">ቋንቋውን ወደ እንግሊዝኛ ቀይር</string>
+    <string name="cd_app_logo">የኛብር አርማ</string>
+    <string name="cd_camera_preview">የካሜራ እይታ። ለማተኮር ይንኩ።</string>
+
+    <string name="tts_missing_amharic">የአማርኛ ድምፅ አልተጫነም፤ በእንግሊዝኛ ይነበባል።</string>
+    <string name="tts_install_hint">የአማርኛ ድምፅ አልተጫነም፤ ለመጫን ይንኩ።</string>
+
+    <string name="guide_place">ገንዘቡን ከካሜራው ስር ያስቀምጡ።</string>
+    <string name="guide_right">ገንዘቡን ከካሜራው ስር ትንሽ ወደ ቀኝ ያንቀሳቅሱ።</string>
+    <string name="guide_left">ገንዘቡን ትንሽ ወደ ግራ ያንቀሳቅሱ።</string>
+    <string name="guide_down">ገንዘቡን ትንሽ ወደ ታች ያንቀሳቅሱ።</string>
+    <string name="guide_up">ገንዘቡን ትንሽ ወደ ላይ ያንቀሳቅሱ።</string>
+    <string name="guide_back">ገንዘቡን ከካሜራው ትንሽ ያርቁ።</string>
+    <string name="guide_closer">ገንዘቡን ወደ ካሜራው ትንሽ ያቅርቡ።</string>
+    <string name="guide_hold">ገንዘቡን ሳያንቀሳቅሱ ይያዙ።</string>
+
+    <string name="speak_5">አምስት ብር</string>
+    <string name="speak_10">አስር ብር</string>
+    <string name="speak_50">ሃምሳ ብር</string>
+    <string name="speak_100">አንድ መቶ ብር</string>
+    <string name="speak_200">ሁለት መቶ ብር</string>
+    <string name="speak_default">%1$s ብር</string>
+</resources>

@@ -20,3 +20,12 @@ android {
 dependencies {
     implementation files('libs/tensorflow-lite-2.16.1.aar', 'libs/tensorflow-lite-api-2.16.1.aar')
 }
+
+tasks.register('checkBanknoteModel') {
+    doLast {
+        if (!file('src/main/assets/note.tflite').isFile()) {
+            throw new GradleException('Copy the original note.tflite into app/src/main/assets before building.')
+        }
+    }
+}
+tasks.named('preBuild').configure { dependsOn 'checkBanknoteModel' }

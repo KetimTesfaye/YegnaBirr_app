@@ -1,4 +1,4 @@
-﻿param(
+param(
     [string]$Sdk = $env:ANDROID_HOME,
     [string]$BuildTools = "35.0.0",
     [string]$Platform = "android-35"
@@ -6,6 +6,10 @@
 $ErrorActionPreference = "Stop"
 if (-not $Sdk) { $Sdk = Join-Path $env:LOCALAPPDATA "Android\Sdk" }
 $root = $PSScriptRoot
+$model = Join-Path $root 'app\src\main\assets\note.tflite'
+if (!(Test-Path -LiteralPath $model -PathType Leaf)) {
+    throw "Missing banknote model: $model. Copy the original note.tflite into app\src\main\assets before building."
+}
 $build = Join-Path $root "build"
 $tools = Join-Path $Sdk "build-tools\$BuildTools"
 $android = Join-Path $Sdk "platforms\$Platform\android.jar"
@@ -16,7 +20,10 @@ function Invoke-CheckedTool([string]$Executable, [string[]]$Arguments) {
     if ($LASTEXITCODE -ne 0) { throw "Tool failed with exit code $LASTEXITCODE : $Executable" }
 }
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-foreach ($dir in @($build, "$build\classes", "$build\dex", "$build\runtime", "$build\api")) {
+foreach ($stale in @("$build\gen", "$build\classes")) {
+    if (Test-Path -LiteralPath $stale) { Remove-Item -LiteralPath $stale -Recurse -Force }
+}
+foreach ($dir in @($build, "$build\gen", "$build\classes", "$build\dex", "$build\runtime", "$build\api")) {
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
 }
 foreach ($pair in @(@("tensorflow-lite-2.16.1.aar","runtime"), @("tensorflow-lite-api-2.16.1.aar","api"))) {
@@ -41,8 +48,12 @@ $assets = Join-Path $root "app\src\main\assets"
 $res = Join-Path $root "app\src\main\res"
 Invoke-CheckedTool "$tools\aapt2.exe" @("compile","--dir",$res,"-o","$build\resources.zip")
 Invoke-CheckedTool "$tools\aapt2.exe" @("link","--auto-add-overlay","-I",$android,"--manifest","$build\AndroidManifest.xml",
-    "--min-sdk-version","26","--target-sdk-version","35","--version-code","1","--version-name","1.0","-A",$assets,"-0","tflite","-o","$build\base.apk","-R","$build\resources.zip")
-$sources = @(Get-ChildItem (Join-Path $root "app\src\main\java") -Recurse -Filter "*.java" | ForEach-Object FullName)
+    "--min-sdk-version","26","--target-sdk-version","35","--version-code","1","--version-name","1.0",
+    "--java","$build\gen","-A",$assets,"-0","tflite","-o","$build\base.apk","-R","$build\resources.zip")
+$sources = @(
+    Get-ChildItem (Join-Path $root "app\src\main\java") -Recurse -Filter "*.java" | ForEach-Object FullName
+    Get-ChildItem "$build\gen" -Recurse -Filter "*.java" | ForEach-Object FullName
+)
 $cp = "$android;$build\runtime\classes.jar;$build\api\classes.jar"
 Invoke-CheckedTool "javac" (@("-encoding","UTF-8","-source","8","-target","8","-classpath",$cp,"-d","$build\classes") + $sources)
 $classes = @(Get-ChildItem "$build\classes" -Recurse -Filter "*.class" | ForEach-Object FullName)

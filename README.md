@@ -1,33 +1,48 @@
-YegnaBirr
+# YegnaBirr (የኛብር)
 
-An Android banknote reader using the supplied TensorFlow Lite model. The rear camera opens when the app starts and asks for camera permission. A stable detection displays the value in birr and reads it aloud. Use **Repeat value** to hear it again and **Sound on/off** to control automatic speech.
+An on-device Android banknote reader. It uses the rear camera and a TensorFlow Lite model to identify Ethiopian birr denominations and read stable results aloud in English or Amharic. It does not authenticate banknotes.
 
-Install
+## How it works
 
-Install the accompanying debug APK on an Android phone running Android 8.0 or later. If Android prompts you, allow the app used to open the APK to install unknown apps. Grant camera permission when the app opens.
+- `MainActivity.java` inflates the Midnight Navy & Warm Gold layout (`res/layout/activity_main.xml`), opens the camera with continuous autofocus when supported, handles tap-to-focus, manages language switching (`EN` / `አማ`), and drives spoken results and positioning guidance.
+- `Detector.java` rotates and letterboxes NV21 frames, converts them to RGB, runs the model, and decodes the strongest box. A confident result immediately updates the bottom value and triggers speech.
+- `FocusOverlay.java` draws the detection box and horizontal focus line over the preview with a localized unit label (`birr` / `ብር`). A green box shows a confident detection and an amber box shows a tentative one.
+- `labels.txt` maps model class indices to denominations. The app reads the localized label for each stable result, including 10 birr. **Repeat value** (`እንደገና አንብብ`) reads it again. **Sound on/off** (`ድምፅ በርቷል` / `ድምፅ ጠፍቷል`) controls automatic speech and guidance.
 
-The app tries the device's Amharic text-to-speech voice first, then US English. Install or enable a compatible voice in Android's text-to-speech settings if speech is unavailable. Offline speech depends on the installed voice. The app processes camera frames on the device.
+## Logo & branding assets
 
-Use and verify
+- Launcher adaptive icons live in `app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml` and `ic_launcher_round.xml`, using:
+  - `res/drawable/ic_launcher_bg.xml` (Midnight Navy gradient background)
+  - `res/drawable/ic_launcher_foreground.xml` (Warm Gold banknote + voice wave vector within the 66×66 dp adaptive safe zone)
+  - `res/drawable/ic_launcher_monochrome.xml` (Android 13+ themed icon silhouette)
+- In-app header logo: `res/drawable/ic_brand_logo.xml`.
+- Android 12+ splash screen: `res/values-v31/styles.xml`.
 
-Hold one banknote in good light with the full note visible. The app samples the live camera stream and waits for three consistent detections before displaying and speaking a value. It clears the value after the note is absent. Test each denomination on your own phone before relying on the result. This is a denomination detector and does not authenticate notes.
+## Languages (English & Amharic)
 
-Model and labels
+- UI strings live in `app/src/main/res/values/strings.xml` (English) and `app/src/main/res/values-am/strings.xml` (Amharic).
+- First launch follows the device locale (`am` if Amharic, otherwise `en`).
+- Tap the **አማ / EN** button in the top-right header bar to switch languages anytime.
+  - On **Android 13+ (API 33+)**, the toggle updates the system per-app language via `LocaleManager` and matches `res/xml/locales_config.xml` (also configurable in **Settings → Apps → YegnaBirr → Language**).
+  - On **Android 8–12 (API 26–32)**, the preference is persisted in `SharedPreferences` and applied immediately without restarting the camera.
+- Display language is decoupled from voice availability: when Amharic is selected, all on-screen text renders in Amharic even if the device lacks an `am-ET` TTS voice pack. If the Amharic voice is missing, speech falls back to US English and a tappable notice opens Android's TTS data installer when supported.
 
-The bundled model is the supplied `note.tflite`, unchanged. It accepts float32 RGB images shaped `[1, 512, 512, 3]` and returns `[1, 9, 5376]`. The app rotates and letterboxes camera frames, normalizes RGB values, and selects the strongest class score above 0.60.
+## Required model
 
-The model did not include a class-name file. Tests with banknote images in the supplied PDF supported the following inferred index order: 10, 100, 200, 5, 50. The 10, 200, 5 and 50 indices matched the example images. The remaining 100 index was inferred by elimination. Confirm the order against the original training `data.yaml` before deployment. To change it, edit `app/src/main/assets/labels.txt` with one value per line in model class-index order and rebuild.
+The model is excluded by `.gitignore`. If it is missing from your local checkout, copy the original to `app/src/main/assets/note.tflite` before building. The model must accept float32 RGB input shaped `[1, 512, 512, 3]` and produce float32 output shaped `[1, 9, 5376]` with center-x, center-y, width, height and five class scores. Box decoding assumes YOLO center-based coordinates.
 
-Build from source
+The current inferred class order is 10, 100, 200, 5, 50. The 100-birr index was inferred by elimination. Confirm the order against the original training `data.yaml` and edit `labels.txt` if needed.
 
-Open this folder in Android Studio with JDK 17, Android SDK 35 and a compatible Gradle installation, or build on Windows with JDK 17 on PATH, Android SDK Platform 35 and Build Tools 35.0.0:
+## Build and use
+
+Use Android Studio with JDK 17 and Android SDK 35, or run the Windows build with JDK 17 on PATH and Android Build Tools 35.0.0 installed.
 
 ```powershell
 .\build-windows.ps1
 ```
 
-The script uses `ANDROID_HOME` or the default local Android SDK location. Pass `-Sdk <path>` if needed. It creates `build/YegnaBirr-debug.apk` and a local debug signing key. The included TensorFlow Lite 2.16.1 Android runtime archives are in `app/libs`. For distribution, configure your own release signing key.
+Pass `-Sdk <path>` if the SDK is not in the default location or `ANDROID_HOME`. `build-windows.ps1` compiles resources with `aapt2`, generates `R.java` into `build/gen`, compiles Java 8 bytecode with UTF-8 encoding, dexes, aligns, signs, and verifies `build/YegnaBirr-debug.apk`. Configure a release signing key for distribution.
 
-Verification
+Install the APK on Android 8.0 or later, grant camera permission, and hold one full note in good light. Test each denomination, camera focus, language switching, and speech on a physical phone before relying on the result.
 
-The model ran successfully in a desktop LiteRT test on a zero image and on sample images extracted from the supplied PDF. The debug APK was built and its signature verified. A physical Android camera and device speech playback were not tested in this environment.
+The TensorFlow Lite 2.16.1 Android runtime archives are included in `app/libs`. The camera and speech paths require device testing.
