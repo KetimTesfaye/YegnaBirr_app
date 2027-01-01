@@ -9,6 +9,8 @@
     <string name="status_loading_model">Loading model…</string>
     <string name="status_ready">Point the camera at a banknote</string>
     <string name="status_detected">Banknote detected</string>
+    <string name="status_focusing">Hold steady — focusing…</string>
+    <string name="status_verifying">Hold steady — verifying…</string>
     <string name="status_model_error">Model could not be loaded: %1$s</string>
     <string name="status_camera_permission">Camera permission is required. Enable it in Settings.</string>
     <string name="status_no_rear_camera">No rear camera</string>

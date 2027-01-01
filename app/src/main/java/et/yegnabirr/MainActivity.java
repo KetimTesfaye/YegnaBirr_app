@@ -14,11 +14,13 @@ import android.graphics.Rect;
 import android.hardware.Camera;
 import android.media.AudioAttributes;
 import android.media.MediaPlayer;
+import android.media.SoundPool;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.LocaleList;
 import android.os.SystemClock;
 import android.speech.tts.TextToSpeech;
+import android.util.Log;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.Surface;
@@ -33,8 +35,12 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -42,17 +48,33 @@ import java.util.concurrent.atomic.AtomicBoolean;
 @SuppressWarnings("deprecation")
 public final class MainActivity extends Activity implements SurfaceHolder.Callback,
         Camera.PreviewCallback, TextToSpeech.OnInitListener {
+    private static final String TAG = "YegnaBirr";
     private static final int CAMERA_REQUEST = 10;
     private static final String PREFS_NAME = "yegnabirr_prefs";
     private static final String KEY_LANG = "app_lang";
     private static final String LANG_EN = "en";
     private static final String LANG_AM = "am";
+    private static final long WARMUP_MS = 500L;
+    private static final long FOCUS_LOCK_TIMEOUT_MS = 1500L;
+    private static final long CLEAR_MS = 1800L;
+    private static final long SOUND_POOL_BUSY_MS = 2000L;
+
+    // Retain loaded model across locale/configuration recreations so language switching stays instant.
+    private static final Object ENGINE_LOCK = new Object();
+    private static Detector retainedDetector;
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final AtomicBoolean busy = new AtomicBoolean(false);
+    private final VoteTracker votes = new VoteTracker();
+    private final Map<Integer, Integer> soundIds = new HashMap<>();
+    private final Set<Integer> loadedSoundIds = new HashSet<>();
+
     private volatile boolean active;
     private volatile int generation;
     private volatile boolean ready;
+    private volatile boolean focusing;
+    private volatile long minFrameIntervalMs = 80L;
+
     private Detector detector;
     private Camera camera;
     private SurfaceView preview;
@@ -62,8 +84,13 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     private ImageView appLogo;
     private TextView title, privacyBadge, value, status, ttsNotice;
     private Button speak, toggle, btnLang;
+
+    private SoundPool soundPool;
+    private int activeStreamId;
+    private long soundPoolBusyUntil;
     private MediaPlayer player;
     private boolean isPlayingAudio;
+
     private TextToSpeech tts;
     private boolean ttsInitialized, speechReady, speechEnabled = true;
     private String selectedLang = LANG_EN;
@@ -78,7 +105,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     private long lastGuidanceTime;
     private String current = "";
     private int previewWidth, previewHeight, rotation;
-    private long lastFrame, lastSeen;
+    private long lastFrame, lastSeen, cameraOpenedAt, focusStartedAt;
 
     @Override protected void attachBaseContext(Context newBase) {
         String lang = resolveInitialLanguage(newBase);
@@ -94,17 +121,55 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         setContentView(R.layout.activity_main);
         bindUi();
         applyLocalizedUi();
+        initSoundPool();
         // Keep Android TTS only as a fallback for unexpected custom labels.
         tts = new TextToSpeech(this, this);
-        worker.execute(() -> {
-            try {
-                detector = new Detector(getAssets());
-                ready = true;
-                runOnUiThread(() -> { if (active) setStatus(R.string.status_ready, null); });
-            } catch (Exception | LinkageError e) {
-                runOnUiThread(() -> setStatus(R.string.status_model_error, e.getMessage()));
-            }
+
+        Detector cachedDetector;
+        synchronized (ENGINE_LOCK) {
+            cachedDetector = retainedDetector;
+            retainedDetector = null;
+        }
+        if (cachedDetector != null) {
+            detector = cachedDetector;
+            ready = true;
+            setStatus(R.string.status_ready, null);
+        } else {
+            final Context appCtx = getApplicationContext();
+            worker.execute(() -> {
+                try {
+                    Detector loaded = new Detector(appCtx.getAssets(), appCtx.getCacheDir());
+                    synchronized (ENGINE_LOCK) {
+                        detector = loaded;
+                    }
+                    ready = true;
+                    runOnUiThread(() -> { if (active) setStatus(R.string.status_ready, null); });
+                } catch (Exception | LinkageError e) {
+                    runOnUiThread(() -> setStatus(R.string.status_model_error, e.getMessage()));
+                }
+            });
+        }
+    }
+
+    private void initSoundPool() {
+        AudioAttributes attrs = new AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build();
+        soundPool = new SoundPool.Builder()
+                .setMaxStreams(1)
+                .setAudioAttributes(attrs)
+                .build();
+        soundPool.setOnLoadCompleteListener((pool, sampleId, loadStatus) -> {
+            if (loadStatus == 0) runOnUiThread(() -> loadedSoundIds.add(sampleId));
         });
+        int[] preload = new int[]{
+                R.raw.am_5, R.raw.am_10, R.raw.am_50, R.raw.am_100, R.raw.am_200,
+                R.raw.en_5, R.raw.en_10, R.raw.en_50, R.raw.en_100, R.raw.en_200
+        };
+        for (int resId : preload) {
+            soundIds.put(resId, soundPool.load(this, resId, 1));
+        }
     }
 
     private void bindUi() {
@@ -242,8 +307,17 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         speak.setEnabled(true);
     }
 
+    private boolean isAudioBusy(long now) {
+        return isPlayingAudio || now < soundPoolBusyUntil || (tts != null && tts.isSpeaking());
+    }
+
     private void stopAudio() {
         isPlayingAudio = false;
+        soundPoolBusyUntil = 0L;
+        if (soundPool != null && activeStreamId != 0) {
+            soundPool.stop(activeStreamId);
+            activeStreamId = 0;
+        }
         if (player != null) {
             try {
                 if (player.isPlaying()) player.stop();
@@ -254,6 +328,21 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
             player = null;
         }
         if (tts != null) tts.stop();
+    }
+
+    private boolean playDenominationClip(int rawResId) {
+        if (rawResId == 0) return false;
+        stopAudio();
+        Integer sampleId = soundIds.get(rawResId);
+        if (soundPool != null && sampleId != null && loadedSoundIds.contains(sampleId)) {
+            int stream = soundPool.play(sampleId, 1f, 1f, 1, 0, 1f);
+            if (stream != 0) {
+                activeStreamId = stream;
+                soundPoolBusyUntil = SystemClock.elapsedRealtime() + SOUND_POOL_BUSY_MS;
+                return true;
+            }
+        }
+        return playClip(rawResId);
     }
 
     private boolean playClip(int rawResId) {
@@ -375,7 +464,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     private void say(String number, boolean manual) {
         if (!speechEnabled && !manual) return;
         boolean amharic = LANG_AM.equals(selectedLang);
-        if (playClip(denominationClip(number, amharic))) return;
+        if (playDenominationClip(denominationClip(number, amharic))) return;
         if (!speechReady || tts == null || ttsLang == null) return;
         String phrase;
         switch (number) {
@@ -391,10 +480,9 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
 
     private void guide(String key, int resId, long now) {
         setStatus(resId, null);
-        if (!speechEnabled) return;
+        if (!speechEnabled || now - cameraOpenedAt < WARMUP_MS) return;
         long elapsed = now - lastGuidanceTime;
-        if (elapsed < 4500 || (key.equals(lastGuidance) && elapsed < 12000)
-                || isPlayingAudio || (tts != null && tts.isSpeaking())) return;
+        if (elapsed < 4500 || (key.equals(lastGuidance) && elapsed < 12000) || isAudioBusy(now)) return;
         boolean amharic = LANG_AM.equals(selectedLang);
         if (playClip(guideClip(key, amharic))) {
             lastGuidance = key;
@@ -411,6 +499,9 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     @Override protected void onResume() {
         super.onResume();
         active = true;
+        if (ready && statusResId == R.string.status_loading_model) {
+            setStatus(R.string.status_ready, null);
+        }
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.CAMERA}, CAMERA_REQUEST);
         } else openCamera();
@@ -449,11 +540,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
             rotation = (info.orientation - degrees + 360) % 360;
             camera = Camera.open(id);
             Camera.Parameters p = camera.getParameters();
-            Camera.Size best = null;
-            for (Camera.Size size : p.getSupportedPreviewSizes()) {
-                if (best == null || Math.abs(size.width - 640) + Math.abs(size.height - 480)
-                        < Math.abs(best.width - 640) + Math.abs(best.height - 480)) best = size;
-            }
+            Camera.Size best = choosePreviewSize(p.getSupportedPreviewSizes());
             if (best != null) p.setPreviewSize(best.width, best.height);
             p.setPreviewFormat(ImageFormat.NV21);
             List<String> modes = p.getSupportedFocusModes();
@@ -467,21 +554,42 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
             }
             camera.setParameters(p);
             Camera.Size size = camera.getParameters().getPreviewSize();
-            previewWidth = size.width; previewHeight = size.height;
+            previewWidth = size.width;
+            previewHeight = size.height;
             camera.setDisplayOrientation(rotation);
             camera.setPreviewDisplay(preview.getHolder());
             int bufferSize = previewWidth * previewHeight * 3 / 2;
             camera.addCallbackBuffer(new byte[bufferSize]);
             camera.setPreviewCallbackWithBuffer(this);
             camera.startPreview();
+            cameraOpenedAt = SystemClock.elapsedRealtime();
+            focusing = false;
+            votes.reset();
             if (continuousFocus == null && modes != null && modes.contains(Camera.Parameters.FOCUS_MODE_AUTO)) {
-                try { camera.autoFocus((success, c) -> {}); } catch (RuntimeException ignored) {}
+                try {
+                    focusing = true;
+                    focusStartedAt = cameraOpenedAt;
+                    camera.autoFocus((success, c) -> focusing = false);
+                } catch (RuntimeException ignored) { focusing = false; }
             }
             fitPreview();
         } catch (Exception e) {
             closeCamera();
             setStatus(R.string.status_camera_unavailable, e.getMessage());
         }
+    }
+
+    /** Picks nearest 640x480 preview for fast NV21 copy and low-latency 512x512 inference. */
+    private static Camera.Size choosePreviewSize(List<Camera.Size> sizes) {
+        if (sizes == null || sizes.isEmpty()) return null;
+        Camera.Size best = null;
+        for (Camera.Size s : sizes) {
+            if (best == null || Math.abs(s.width - 640) + Math.abs(s.height - 480)
+                    < Math.abs(best.width - 640) + Math.abs(best.height - 480)) {
+                best = s;
+            }
+        }
+        return best;
     }
 
     // Convert a tap in the cropped, rotated preview to the camera's focus coordinates.
@@ -511,7 +619,9 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
             if (p.getMaxNumFocusAreas() > 0) p.setFocusAreas(Collections.singletonList(
                     new Camera.Area(new Rect(cx - 150, cy - 150, cx + 150, cy + 150), 1000)));
             target.setParameters(p);
-            target.autoFocus((success, c) -> {});
+            focusing = true;
+            focusStartedAt = SystemClock.elapsedRealtime();
+            target.autoFocus((success, c) -> focusing = false);
             if (continuousFocus != null) overlay.postDelayed(() -> {
                 if (camera != target || continuousFocus == null) return;
                 try {
@@ -522,7 +632,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
                     target.setParameters(restore);
                 } catch (RuntimeException ignored) {}
             }, 1800);
-        } catch (RuntimeException ignored) {}
+        } catch (RuntimeException ignored) { focusing = false; }
     }
 
     private void fitPreview() {
@@ -538,7 +648,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     @Override public void onPreviewFrame(byte[] data, Camera source) {
         if (data == null) return;
         long now = SystemClock.elapsedRealtime();
-        if (active && ready && now - lastFrame >= 100 && busy.compareAndSet(false, true)) {
+        if (active && ready && now - lastFrame >= minFrameIntervalMs && busy.compareAndSet(false, true)) {
             lastFrame = now;
             if (frameCopy == null || frameCopy.length != data.length) frameCopy = new byte[data.length];
             System.arraycopy(data, 0, frameCopy, 0, data.length);
@@ -546,8 +656,22 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
             int w = previewWidth, h = previewHeight, r = rotation, g = generation;
             worker.execute(() -> {
                 try {
-                    Detector.Detection result = detector.detect(copy, w, h, r);
-                    runOnUiThread(() -> { if (active && g == generation) updateResult(result, w, h, r); });
+                    long start = SystemClock.elapsedRealtime();
+                    Detector.Detection result;
+                    boolean gpu;
+                    synchronized (ENGINE_LOCK) {
+                        if (detector == null) return;
+                        gpu = detector.isUsingGpu();
+                        result = detector.detect(copy, w, h, r);
+                    }
+                    long elapsed = SystemClock.elapsedRealtime() - start;
+                    minFrameIntervalMs = Math.max(80L, Math.min(250L, elapsed / 3L));
+                    final boolean finalGpu = gpu;
+                    runOnUiThread(() -> {
+                        if (active && g == generation) {
+                            updateResult(result, finalGpu, w, h, r);
+                        }
+                    });
                 } catch (Exception e) {
                     runOnUiThread(() -> {
                         if (active && g == generation) setStatus(R.string.status_detection_error, e.getMessage());
@@ -560,29 +684,77 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         }
     }
 
-    private void updateResult(Detector.Detection result, int width, int height, int rotation) {
+    private void updateResult(Detector.Detection result, boolean usingGpu,
+                              int width, int height, int rotation) {
         long now = SystemClock.elapsedRealtime();
-        overlay.update(result, width, height, rotation);
-        if (result == null || !result.confirmed()) {
-            if (now - lastSeen > 1800) {
-                if (!current.isEmpty()) {
-                    current = "";
-                    value.setText(uiContext.getString(R.string.value_empty));
-                }
-            }
-            if (result == null) {
-                guide("place", R.string.guide_place, now);
-            } else guidePosition(result, width, height, rotation, now);
+        if (result == null) {
+            votes.onMissing(now);
+            clearIfStale(now);
+            overlay.update(null, false, width, height, rotation);
+            guide("place", R.string.guide_place, now);
             return;
         }
+
+        boolean settling = (now - cameraOpenedAt < WARMUP_MS)
+                || (focusing && now - focusStartedAt < FOCUS_LOCK_TIMEOUT_MS);
+
+        if (Log.isLoggable(TAG, Log.DEBUG)) {
+            Log.d(TAG, String.format(Locale.US,
+                    "be=%s top=%s(%.2f) 2nd=%s(%.2f) m=%.2f ar=%.2f sharp=%.0f y=%.0f pre=%d inf=%d v=%d",
+                    usingGpu ? "GPU" : "CPU", result.label, result.score, result.secondLabel, result.secondScore,
+                    result.margin, result.aspectRatio, result.sharpness, result.meanY,
+                    result.preprocessMs, result.inferenceMs, votes.countFor(result.label, now)));
+        }
+
+        // Wait during camera warmup, autofocus sweeps, blur, or extreme exposure.
+        if (settling || !result.sharp || !result.exposureOk) {
+            votes.onMissing(now);
+            clearIfStale(now);
+            overlay.update(result, false, width, height, rotation);
+            setStatus(R.string.status_focusing, null);
+            return;
+        }
+
+        // Require strong confidence and plausible banknote aspect ratio before voting.
+        if (result.score < Detector.CONFIRM_THRESHOLD || !result.aspectValid) {
+            votes.onMissing(now);
+            clearIfStale(now);
+            overlay.update(result, false, width, height, rotation);
+            guidePosition(result, width, height, rotation, now);
+            return;
+        }
+
+        // Reject ambiguous color ties (top1 - top2 too narrow).
+        if (result.margin < Detector.MIN_MARGIN) {
+            clearIfStale(now);
+            overlay.update(result, false, width, height, rotation);
+            setStatus(R.string.status_verifying, null);
+            return;
+        }
+
+        String confirmed = votes.vote(result.label, result.score, result.margin, current, now);
+        if (confirmed == null) {
+            clearIfStale(now);
+            overlay.update(result, false, width, height, rotation);
+            setStatus(R.string.status_verifying, null);
+            return;
+        }
+
         lastSeen = now;
-        // Publish the value and speech on the same UI update as the green box.
+        overlay.update(result, true, confirmed, width, height, rotation);
         setStatus(R.string.status_detected, null);
-        if (!current.equals(result.label)) {
-            current = result.label;
+        if (!current.equals(confirmed)) {
+            current = confirmed;
             value.setText(uiContext.getString(R.string.value_format, current));
             say(current, false);
             lastGuidanceTime = now;
+        }
+    }
+
+    private void clearIfStale(long now) {
+        if (now - lastSeen > CLEAR_MS && !current.isEmpty()) {
+            current = "";
+            value.setText(uiContext.getString(R.string.value_empty));
         }
     }
 
@@ -614,6 +786,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     }
 
     private void closeCamera() {
+        focusing = false;
         if (camera != null) {
             try { camera.setPreviewCallbackWithBuffer(null); camera.stopPreview(); } catch (RuntimeException ignored) {}
             camera.release(); camera = null;
@@ -621,10 +794,16 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     }
 
     @Override protected void onPause() {
-        active = false; generation++; closeCamera();
+        active = false;
+        generation++;
+        closeCamera();
+        votes.reset();
         current = "";
-        lastGuidance = ""; lastGuidanceTime = 0; lastSeen = 0;
-        overlay.update(null, 0, 0, 0);
+        lastGuidance = "";
+        lastGuidanceTime = 0;
+        lastSeen = 0;
+        cameraOpenedAt = 0;
+        overlay.update(null, false, 0, 0, 0);
         value.setText(uiContext.getString(R.string.value_empty));
         stopAudio();
         super.onPause();
@@ -632,8 +811,29 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
 
     @Override protected void onDestroy() {
         stopAudio();
+        if (soundPool != null) {
+            soundPool.release();
+            soundPool = null;
+        }
         if (tts != null) tts.shutdown();
-        worker.execute(() -> { if (detector != null) detector.close(); });
+        final boolean retain = isChangingConfigurations();
+        if (retain) {
+            synchronized (ENGINE_LOCK) {
+                if (detector != null) {
+                    retainedDetector = detector;
+                    detector = null;
+                }
+            }
+        } else {
+            worker.execute(() -> {
+                synchronized (ENGINE_LOCK) {
+                    if (detector != null) {
+                        detector.close();
+                        detector = null;
+                    }
+                }
+            });
+        }
         worker.shutdown();
         super.onDestroy();
     }
